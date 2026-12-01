@@ -377,6 +377,7 @@ import { EarningsForecastWidget } from "./EarningsForecastWidget";
 import { FinancialTreeView } from "./FinancialTreeView";
 import { CorrelationGraph } from "./CorrelationGraph";
 import { SearchWidget } from "./SearchWidget";
+import { BacktestWorkerWidget } from "./BacktestWorkerWidget";
 
 export const AnalysisView = ({ symbol }: { symbol: string }) => {
   return (
@@ -395,6 +396,8 @@ export const AnalysisView = ({ symbol }: { symbol: string }) => {
         </div>
         <SearchWidget compact={true} />
       </div>
+
+      <BacktestWorkerWidget symbol={symbol} />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <FinancialTreeView symbol={symbol} />

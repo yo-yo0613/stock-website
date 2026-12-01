@@ -1,0 +1,75 @@
+# ==============================================================================
+# QuantTrd On-Premises / Local Full-Stack Deployment (Docker Compose)
+# Orchestrates:
+#   1. frontend : Multi-stage built React 19 + Nginx reverse proxy (Port 8080)
+#   2. backend  : Python 3.11 FastAPI Quant & Auth service (Port 8000)
+#   3. postgres : PostgreSQL 16 database with persistent volume & healthcheck
+# ==============================================================================
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: quanttrd-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: quanttrd
+      POSTGRES_PASSWORD: quanttrd_local_secret
+      POSTGRES_DB: quanttrd_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U quanttrd -d quanttrd_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - quanttrd-net
+
+  backend:
+    image: python:3.11-slim
+    container_name: quanttrd-fastapi
+    restart: unless-stopped
+    working_dir: /app
+    volumes:
+      - ./api:/app/api:ro
+      - ./requirements.txt:/app/requirements.txt:ro
+    environment:
+      DATABASE_URL: postgresql://quanttrd:quanttrd_local_secret@postgres:5432/quanttrd_db
+      JWT_SECRET: quanttrd-onprem-production-secret
+    command: >
+      sh -c "pip install --no-cache-dir -r requirements.txt uvicorn &&
+             uvicorn api.index:app --host 0.0.0.0 --port 8000"
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')\""]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    networks:
+      - quanttrd-net
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.multistage
+    container_name: quanttrd-frontend
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    depends_on:
+      - backend
+    networks:
+      - quanttrd-net
+
+volumes:
+  pgdata:
+
+networks:
+  quanttrd-net:
+    driver: bridge
