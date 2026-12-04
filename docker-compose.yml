@@ -1,9 +1,9 @@
 # ==============================================================================
-# QuantTrd On-Premises / Local Full-Stack Deployment (Docker Compose)
-# Orchestrates:
-#   1. frontend : Multi-stage built React 19 + Nginx reverse proxy (Port 8080)
-#   2. backend  : Python 3.11 FastAPI Quant & Auth service (Port 8000)
-#   3. postgres : PostgreSQL 16 database with persistent volume & healthcheck
+# QuantTrd 地端 / 本地全端部署設定（Docker Compose）
+# 編排服務包含：
+#   1. frontend : 多階段建置的 React 19 + Nginx 反向代理伺服器（對外連接埠 8080）
+#   2. backend  : Python 3.11 FastAPI 量化運算與身份驗證服務（對外連接埠 8000）
+#   3. postgres : PostgreSQL 16 資料庫，具備持久化資料卷與健康檢查機制
 # ==============================================================================
 
 services:

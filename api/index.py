@@ -17,18 +17,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 # ============================================================================
-# Environment & Configuration (with safe fallbacks so Vercel never throws 500)
+# 環境變數與系統設定（附帶安全預設值，避免 Vercel 部署時發生 500 錯誤）
 # ============================================================================
 JWT_SECRET = os.getenv("JWT_SECRET", "quanttrd-v2-serverless-secret-key-2026")
 JWT_ALGORITHM = "HS256"
-JWT_EXP_SECONDS = 3600 * 24 * 7  # 7 days
+JWT_EXP_SECONDS = 3600 * 24 * 7  # Token 有效期限：7 天
 
 PRIMARY_DB_URL = os.getenv("DATABASE_URL") or os.getenv("NEON_DATABASE_URL") or ""
 FALLBACK_SUPABASE_DB_URL = os.getenv("SUPABASE_DATABASE_URL") or ""
 
 DEFAULT_WATCHLIST = ["AAPL", "TSLA", "MSFT", "NVDA", "BTC-USD"]
 
-# Cached across warm serverless invocations to prevent duplicate table/seed runs
+# 在溫啟動（Warm）的 Serverless 容器之間快取狀態，避免重複執行建表與寫入預設資料
 _db_initialized = False
 _yahoo_crumb_cache: Dict[str, Any] = {"crumb": None, "cookies": None, "ts": 0.0}
 
@@ -115,7 +115,7 @@ app.add_middleware(
 
 
 # ============================================================================
-# Database Layer: Primary (Neon) + Auto-Failover (Supabase) + Idempotent Init
+# 資料庫連線層：主資料庫 (Neon) + 自動容錯切換 (Supabase) + 冪等性初始化
 # ============================================================================
 def _strip_query_param(dsn: str, param_name: str) -> str:
     parsed = urlparse(dsn)
@@ -130,7 +130,7 @@ def _connect_single_dsn(dsn: str):
     try:
         return psycopg.connect(clean_dsn, connect_timeout=6, row_factory=dict_row)
     except Exception as first_err:
-        # Fallback if underlying libpq build rejects channel_binding=require
+        # 若底層 libpq 版本不支援 channel_binding=require，則移除該參數後重試連線
         if "channel_binding" in clean_dsn:
             fallback_dsn = _strip_query_param(clean_dsn, "channel_binding")
             return psycopg.connect(fallback_dsn, connect_timeout=6, row_factory=dict_row)
@@ -138,7 +138,7 @@ def _connect_single_dsn(dsn: str):
 
 
 def get_db_connection():
-    """Connects to Primary Neon DB first; automatically fails over to Supabase if configured."""
+    """優先連線至主資料庫 (Neon)；若失敗且有設定備援，則自動容錯切換至 Supabase。"""
     errors: List[str] = []
 
     if PRIMARY_DB_URL:
@@ -162,7 +162,7 @@ def get_db_connection():
 
 
 def ensure_db_initialized(conn) -> None:
-    """Idempotent table creation + one-time seed data check cached per warm container."""
+    """冪等性（Idempotent）資料表建立與單次預設資料檢查，並快取於溫啟動容器中。"""
     global _db_initialized
     if _db_initialized:
         return
@@ -214,7 +214,7 @@ def ensure_db_initialized(conn) -> None:
             """
         )
 
-        # Seed 3 institutional quant posts ONLY if forum_posts is completely empty
+        # 僅在 forum_posts 資料表完全為空時，寫入 3 篇機構級量化研究預設貼文
         cur.execute("SELECT COUNT(*) AS cnt FROM forum_posts")
         row = cur.fetchone()
         post_count = int(row["cnt"]) if row else 0
@@ -263,7 +263,7 @@ def ensure_db_initialized(conn) -> None:
 
 
 # ============================================================================
-# JWT Helpers
+# JWT 身份驗證輔助函式
 # ============================================================================
 def create_jwt_token(user_id: int, email: str) -> str:
     now = int(time.time())
@@ -305,7 +305,7 @@ async def parse_json_body(request: Request) -> Dict[str, Any]:
 
 
 # ============================================================================
-# Yahoo Finance Lightweight Helpers (Zero pandas/numpy bloat, < 35MB bundle)
+# Yahoo Finance 輕量化資料擷取工具（無 pandas/numpy 肥大依賴，部署套件小於 35MB）
 # ============================================================================
 BROWSER_HEADERS = {
     "User-Agent": (
@@ -390,7 +390,7 @@ def _fmt_billions(val: float) -> str:
 
 
 # ============================================================================
-# Router Definition (Mounted at BOTH /api and / so Vercel & Local always match)
+# 路由定義（同時掛載於 /api 與 / 根路徑，確保 Vercel 正式環境與本地測試皆能匹配）
 # ============================================================================
 router = APIRouter()
 
@@ -609,12 +609,12 @@ async def forum_endpoint(request: Request):
     optional_user = get_optional_user(request)
     viewer_id = optional_user["id"] if optional_user else -1
 
-    # Public read-only actions (works for both logged-in users AND Instant Demo visitors!)
+    # 公開唯讀操作（同時支援已登入會員與免登入訪客體驗模式！）
     if request.method == "GET":
         try:
             conn, _ = get_db_connection()
         except Exception:
-            # Ultimate resilience: if DB is temporarily unreachable, return seed posts so UI never breaks
+            # 最高可用性容錯：若資料庫暫時無法連線，直接回傳預設範例貼文，確保前端畫面不會中斷
             if action == "list":
                 return [{k: v for k, v in p.items() if k != "comments"} for p in SEED_FORUM_POSTS]
             if action == "get_post":
@@ -713,7 +713,7 @@ async def forum_endpoint(request: Request):
         finally:
             conn.close()
 
-    # Write actions require a real logged-in user account
+    # 寫入操作（發文、留言、按讚、編輯與刪除）必須驗證真實登入帳號
     user = require_user(request)
     body = await parse_json_body(request)
     conn, _ = get_db_connection()
@@ -881,7 +881,7 @@ def financial_scraper(symbol: str = "AAPL"):
         }
         return {"success": True, "symbol": sym, "source": "FastAPI Live Yahoo Financials", "tree": tree}
 
-    # Deterministic quantitative model fallback if Yahoo rate-limits
+    # 若 Yahoo Finance 觸發請求限流，則改用決定性量化模型生成備援財務樹
     seed = int(hashlib.md5(sym.encode("utf-8")).hexdigest()[:6], 16)
     base_rev = float((40_000 + (seed % 320_000)) * 1_000_000)
     tree = {
@@ -947,7 +947,7 @@ def news_proxy(url: str = ""):
                 )
             html = res.text
 
-        # Clean scripts/styles/buttons first
+        # 先過濾並移除網頁中的 script、style、按鈕與頁首頁尾等干擾元素
         cleaned = re.sub(r"<(script|style|iframe|svg|button|nav|footer|header)[^>]*>.*?</\1>", "", html, flags=re.I | re.S)
         paragraphs = re.findall(r"<p[^>]*>(.*?)</p>", cleaned, flags=re.I | re.S)
         meaningful = [p.strip() for p in paragraphs if len(re.sub(r"<[^>]+>", "", p).strip()) > 35]
@@ -1074,7 +1074,7 @@ def market_forecast(symbol: str, market: str = "美股"):
             }
         }
 
-    # Deterministic quantitative forecast fallback if Yahoo quoteSummary is rate-limited
+    # 若 Yahoo quoteSummary 觸發限流，則改用決定性量化預測模型作為備援
     seed = int(hashlib.md5(sym.encode("utf-8")).hexdigest()[:6], 16)
     base_rev = float((35 + (seed % 180)) * 1_000_000_000)
     margin = 0.18 + ((seed % 15) / 100.0)
@@ -1122,6 +1122,6 @@ def market_forecast(symbol: str, market: str = "美股"):
     }
 
 
-# Mount under /api (exact match for Vercel Serverless rewrites) AND / (convenient local testing)
+# 同時掛載於 /api（精準匹配 Vercel Serverless 路由轉發）與 / 根路徑（方便本地開發測試）
 app.include_router(router, prefix="/api")
 app.include_router(router)
