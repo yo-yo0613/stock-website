@@ -30,3 +30,6 @@ dist-ssr
 
 # Vercel deployment
 .vercel/
+
+# Private interview prep notes (never push to public GitHub)
+*面試必勝手冊*
