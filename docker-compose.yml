@@ -61,7 +61,7 @@ services:
     container_name: quanttrd-frontend
     restart: unless-stopped
     ports:
-      - "18080:80"
+      - "18080:80" # 避開 Windows 系統保留埠，對外改用 18000 / 18080
     depends_on:
       - backend
     networks:
