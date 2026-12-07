@@ -1,75 +1,82 @@
 # ==============================================================================
 # QuantTrd 地端 / 本地全端部署設定（Docker Compose）
 # 編排服務包含：
-#   1. frontend : 多階段建置的 React 19 + Nginx 反向代理伺服器（對外連接埠 8080）
-#   2. backend  : Python 3.11 FastAPI 量化運算與身份驗證服務（對外連接埠 8000）
+#   1. frontend : 多階段建置的 React 19 + Nginx 反向代理伺服器（對外連接埠 18080）
+#   2. backend  : Python 3.11 FastAPI 量化運算與身份驗證服務（對外連接埠 18000）
 #   3. postgres : PostgreSQL 16 資料庫，具備持久化資料卷與健康檢查機制
 # ==============================================================================
 
-services:
+services:                              # 定義這套系統要一起啟動的所有容器服務
+
+  # ---------- 1. 資料庫服務 (PostgreSQL) ----------
   postgres:
-    image: postgres:16-alpine
-    container_name: quanttrd-postgres
-    restart: unless-stopped
-    environment:
+    image: postgres:16-alpine          # 使用輕量化的 Alpine 版 PostgreSQL 16 映像檔
+    container_name: quanttrd-postgres  # 固定容器名稱，方便之後下 docker logs 查記錄
+    restart: unless-stopped            # 異常閃退或重開機時自動重啟（除非手動 stop）
+    environment:                       # 初始化資料庫需要的帳號、密碼與資料庫名稱
       POSTGRES_USER: quanttrd
       POSTGRES_PASSWORD: quanttrd_local_secret
       POSTGRES_DB: quanttrd_db
     ports:
-      - "5432:5432"
+      - "5432:5432"                    # 將本機 5432 Port 映射到容器內的 5432（方便本機連線除錯）
     volumes:
-      - pgdata:/var/lib/postgresql/data
-    healthcheck:
+      - pgdata:/var/lib/postgresql/data # 把資料庫檔案掛載到具名 Volume，重啟容器資料不會消失
+    healthcheck:                       # 健康檢查：確認資料庫真的已經準備好接受連線
       test: ["CMD-SHELL", "pg_isready -U quanttrd -d quanttrd_db"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
+      interval: 5s                     # 每 5 秒檢查一次
+      timeout: 5s                      # 每次檢查最多等 5 秒
+      retries: 5                       # 連續失敗 5 次才判定為不健康 (unhealthy)
     networks:
-      - quanttrd-net
+      - quanttrd-net                   # 加入同一個自訂內部網路，讓後端能用服務名稱連線
 
+  # ---------- 2. 後端 API 服務 (FastAPI) ----------
   backend:
-    image: python:3.11-slim
-    container_name: quanttrd-fastapi
-    restart: unless-stopped
-    working_dir: /app
+    image: python:3.11-slim            # 使用輕量精簡版 Python 3.11 映像檔
+    container_name: quanttrd-fastapi   # 固定容器名稱
+    restart: unless-stopped            # 異常時自動重啟
+    working_dir: /app                  # 設定容器內的預設工作資料夾（等同於 Dockerfile 的 WORKDIR）
     volumes:
-      - ./api:/app/api:ro
-      - ./requirements.txt:/app/requirements.txt:ro
-    environment:
+      - ./api:/app/api:ro              # 把本機 api 資料夾掛進容器（:ro = Read-Only 唯讀，避免容器誤改本機程式）
+      - ./requirements.txt:/app/requirements.txt:ro # 唯讀掛載 Python 套件清單
+    environment:                       # 注入後端執行需要的環境變數
+      # 注意：主機名稱寫服務名稱 @postgres，不能寫 localhost，因為兩個在不同容器裡
       DATABASE_URL: postgresql://quanttrd:quanttrd_local_secret@postgres:5432/quanttrd_db
       JWT_SECRET: quanttrd-onprem-production-secret
-    command: >
+    command: >                         # 容器啟動後執行的指令（> 表示多行摺疊成單行）
       sh -c "pip install --no-cache-dir -r requirements.txt uvicorn &&
              uvicorn api.index:app --host 0.0.0.0 --port 8000"
+      # --no-cache-dir：不安裝 pip 快取以節省空間；--host 0.0.0.0：允許容器外部連進來
     ports:
-      - "18000:8000"
+      - "18000:8000"                   # 本機 18000 -> 容器 8000（改 18000 是為了閃開 Windows 保留埠）
     depends_on:
       postgres:
-        condition: service_healthy
-    healthcheck:
+        condition: service_healthy     # 關鍵設定：等 postgres 通過 healthcheck 才啟動後端，避免連線失敗 Crash
+    healthcheck:                       # 用 Python 內建標準庫定時打 /api/health 確認後端活著
       test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')\""]
-      interval: 15s
-      timeout: 5s
-      retries: 3
+      interval: 15s                    # 每 15 秒檢查一次
+      timeout: 5s                      # 超過 5 秒沒回應算超時
+      retries: 3                       # 連續失敗 3 次判定為異常
     networks:
-      - quanttrd-net
+      - quanttrd-net                   # 加入同一個自訂內部網路
 
+  # ---------- 3. 前端與反向代理服務 (React + Nginx) ----------
   frontend:
-    build:
-      context: .
-      dockerfile: Dockerfile.multistage
-    container_name: quanttrd-frontend
-    restart: unless-stopped
+    build:                             # 不直接抓現成 Image，而是現場依指定 Dockerfile 建置
+      context: .                       # 建置的根目錄為目前資料夾（受 .dockerignore 過濾）
+      dockerfile: Dockerfile.multistage # 指定使用多階段建置的 Dockerfile 壓縮體積
+    container_name: quanttrd-frontend  # 固定容器名稱
+    restart: unless-stopped            # 異常時自動重啟
     ports:
-      - "18080:80"
+      - "18080:80"                     # 本機 18080 -> 容器 Nginx 的 80（閃開 Windows 保留埠）
     depends_on:
-      - backend
+      - backend                        # 等 backend 容器建立後再啟動 frontend
     networks:
-      - quanttrd-net
+      - quanttrd-net                   # 加入同一個自訂內部網路，Nginx 才能轉發 /api 到 backend:8000
 
+# ---------- 持久化資料卷與內部網路宣告 ----------
 volumes:
-  pgdata:
+  pgdata:                              # 宣告具名 Volume，讓 Docker 管理資料庫檔案的持久儲存
 
 networks:
   quanttrd-net:
-    driver: bridge
+    driver: bridge                     # 使用 Docker 預設的 bridge 橋接網路，讓三個容器在同一個隔離區網互通
